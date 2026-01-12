@@ -413,6 +413,7 @@ function GeneralizedLinearMixedModel(
             fill!(similar(y), 1),
             LMM.parmap,
             LMM.dims,
+            LMM.has_residual,
             LMM.A,
             LMM.L,
             LMM.optsum,

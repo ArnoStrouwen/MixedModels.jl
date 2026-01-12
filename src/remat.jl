@@ -560,26 +560,26 @@ function rowlengths(A::ReMat)
 end
 
 """
-    copyscaleinflate!(L::AbstractMatrix, A::AbstractMatrix, Λ::ReMat)
+    copyscaleinflate!(L::AbstractMatrix, A::AbstractMatrix, Λ::ReMat, inflate::Real=1.0)
 
-Overwrite L with `Λ'AΛ + I`
+Overwrite L with `Λ'AΛ + inflate * I`
 """
 function copyscaleinflate! end
 
-function copyscaleinflate!(Ljj::Diagonal{T}, Ajj::Diagonal{T}, Λj::ReMat{T,1}) where {T}
+function copyscaleinflate!(Ljj::Diagonal{T}, Ajj::Diagonal{T}, Λj::ReMat{T,1}, inflate::Real=one(T)) where {T}
     Ldiag, Adiag = Ljj.diag, Ajj.diag
     lambsq = abs2(only(Λj.λ.data))
     @inbounds for i in eachindex(Ldiag, Adiag)
-        Ldiag[i] = muladd(lambsq, Adiag[i], one(T))
+        Ldiag[i] = muladd(lambsq, Adiag[i], inflate)
     end
     return Ljj
 end
 
-function copyscaleinflate!(Ljj::Matrix{T}, Ajj::Diagonal{T}, Λj::ReMat{T,1}) where {T}
+function copyscaleinflate!(Ljj::Matrix{T}, Ajj::Diagonal{T}, Λj::ReMat{T,1}, inflate::Real=one(T)) where {T}
     fill!(Ljj, zero(T))
     lambsq = abs2(only(Λj.λ.data))
     @inbounds for (i, a) in enumerate(Ajj.diag)
-        Ljj[i, i] = muladd(lambsq, a, one(T))
+        Ljj[i, i] = muladd(lambsq, a, inflate)
     end
     return Ljj
 end
@@ -588,6 +588,7 @@ function copyscaleinflate!(
     Ljj::UniformBlockDiagonal{T},
     Ajj::UniformBlockDiagonal{T},
     Λj::ReMat{T,S},
+    inflate::Real=one(T),
 ) where {T,S}
     λ = Λj.λ
     dind = diagind(S, S)
@@ -596,7 +597,7 @@ function copyscaleinflate!(
         f = view(Ldat, :, :, k)
         lmul!(λ', rmul!(f, λ))
         for i in dind
-            f[i] += one(T)  # inflate diagonal
+            f[i] += inflate  # inflate diagonal
         end
     end
     return Ljj
@@ -606,6 +607,7 @@ function copyscaleinflate!(
     Ljj::Matrix{T},
     Ajj::UniformBlockDiagonal{T},
     Λj::ReMat{T,S},
+    inflate::Real=one(T),
 ) where {T,S}
     copyto!(Ljj, Ajj)
     n = LinearAlgebra.checksquare(Ljj)
@@ -620,7 +622,7 @@ function copyscaleinflate!(
         offset += S
     end
     for k in diagind(Ljj)
-        Ljj[k] += one(T)
+        Ljj[k] += inflate
     end
     return Ljj
 end
