@@ -35,6 +35,7 @@ struct LinearMixedModel{T<:AbstractFloat} <: MixedModel{T}
     sqrtwts::Vector{T}
     parmap::Vector{NTuple{3,Int}}
     dims::NamedTuple{(:n, :p, :nretrms),NTuple{3,Int}}
+    has_residual::Bool
     A::Vector{<:AbstractMatrix{T}}            # cross-product blocks
     L::Vector{<:AbstractMatrix{T}}
     optsum::OptSummary{T}
@@ -52,6 +53,7 @@ function LinearMixedModel(
     f::FormulaTerm, tbl::Tables.ColumnTable; contrasts=Dict{Symbol,Any}(), wts=nothing,
     weights=[],
     σ=nothing, amalgamate=true,
+    residuals=true,
 )
     fvars = StatsModels.termvars(f)
     tvars = Tables.columnnames(tbl)
@@ -80,11 +82,11 @@ function LinearMixedModel(
 
     y, Xs = modelcols(form, tbl)
 
-    return LinearMixedModel(y, Xs, form, weights, σ, amalgamate)
+    return LinearMixedModel(y, Xs, form, weights, σ, amalgamate, residuals)
 end
 
 """
-    LinearMixedModel(y, Xs, form, weights=[], σ=nothing, amalgamate=true)
+    LinearMixedModel(y, Xs, form, weights=[], σ=nothing, amalgamate=true, residuals=true)
 
 Private constructor for a LinearMixedModel.
 
@@ -103,6 +105,7 @@ function LinearMixedModel(
     weights=[],
     σ=nothing,
     amalgamate=true,
+    residuals=true,
 )
     T = promote_type(Float64, float(eltype(y)))  # ensure eltype of model matrices is at least Float64
 
@@ -136,12 +139,12 @@ function LinearMixedModel(
     end
     isempty(reterms) && throw(_MISSING_RE_ERROR)
     return LinearMixedModel(
-        convert(Array{T}, y), only(feterms), reterms, form, weights, σ, amalgamate
+        convert(Array{T}, y), only(feterms), reterms, form, weights, σ, amalgamate, residuals
     )
 end
 
 """
-    LinearMixedModel(y, feterm, reterms, form, weights=[], σ=nothing; amalgamate=true)
+    LinearMixedModel(y, feterm, reterms, form, weights=[], σ=nothing; amalgamate=true, residuals=true)
 
 Private constructor for a `LinearMixedModel` given already assembled fixed and random effects.
 
@@ -162,6 +165,7 @@ function LinearMixedModel(
     weights=[],
     σ=nothing,
     amalgamate=true,
+    residuals=true,
 ) where {T}
     # detect and combine RE terms with the same grouping var
     if length(reterms) > 1 && amalgamate
@@ -173,6 +177,13 @@ function LinearMixedModel(
     sort!(reterms; by=nranef, rev=true)
     Xy = FeMat(feterm, vec(y))
     sqrtwts = map!(sqrt, Vector{T}(undef, length(weights)), weights)
+    if !residuals
+        if isempty(sqrtwts)
+            sqrtwts = fill(T(10000.0), length(y))
+        else
+            sqrtwts .*= 10000.0
+        end
+    end
     reweight!.(reterms, Ref(sqrtwts))
     reweight!(Xy, sqrtwts)
     A, L = createAL(reterms, Xy)
@@ -187,6 +198,7 @@ function LinearMixedModel(
         sqrtwts,
         mkparmap(reterms),
         (n=length(y), p=feterm.rank, nretrms=length(reterms)),
+        residuals,
         A,
         L,
         optsum,
@@ -215,8 +227,9 @@ function StatsAPI.fit(::Type{LinearMixedModel},
     contrasts=Dict{Symbol,Any}(),
     σ=nothing,
     amalgamate=true,
+    residuals=true,
     kwargs...)
-    lmod = LinearMixedModel(f, tbl; contrasts, weights, wts, σ, amalgamate)
+    lmod = LinearMixedModel(f, tbl; contrasts, weights, wts, σ, amalgamate, residuals)
     return fit!(lmod; kwargs...)
 end
 
@@ -429,7 +442,7 @@ StatsAPI.deviance(m::LinearMixedModel) = objective(m)
 
 GLM.dispersion(m::LinearMixedModel, sqr::Bool=false) = sqr ? varest(m) : sdest(m)
 
-GLM.dispersion_parameter(m::LinearMixedModel) = true
+GLM.dispersion_parameter(m::LinearMixedModel) = m.has_residual
 
 """
     feL(m::LinearMixedModel)
@@ -826,7 +839,11 @@ function objective(m::LinearMixedModel{T}) where {T}
     wts = m.sqrtwts
     denomdf = T(ssqdenom(m))
     σ = m.optsum.sigma
-    val = if isnothing(σ)
+    val = if !m.has_residual
+         # when has_residual is false, we scale weights by 1e4 (variance 1e-8)
+         # logdet(V) = logdet(m) + n * log(1e-8)
+         logdet(m) + m.dims.n * log(1e-8) + pwrss(m)
+    elseif isnothing(σ)
         logdet(m) + denomdf * (one(T) + log2π + log(pwrss(m) / denomdf))
     else
         muladd(denomdf, muladd(2, log(σ), log2π), (logdet(m) + pwrss(m) / σ^2))
@@ -1052,7 +1069,7 @@ end
 
 Return the estimate of σ, the standard deviation of the per-observation noise.
 """
-sdest(m::LinearMixedModel) = something(m.optsum.sigma, √varest(m))
+sdest(m::LinearMixedModel{T}) where {T} = m.has_residual ? something(m.optsum.sigma, √varest(m)) : one(T)
 
 """
     setθ!(m::LinearMixedModel, v)
@@ -1321,10 +1338,11 @@ function updateL!(m::LinearMixedModel{T}) where {T}
     A, L, reterms = m.A, m.L, m.reterms
     k = length(reterms)
     copyto!(last(m.L), last(m.A))  # ensure the fixed-effects:response block is copied
+    inflate = one(T)
     for j in eachindex(reterms) # pre- and post-multiply by Λ, add I to diagonal
         cj = reterms[j]
         diagind = kp1choose2(j)
-        copyscaleinflate!(L[diagind], A[diagind], cj)
+        copyscaleinflate!(L[diagind], A[diagind], cj, inflate)
         for i in (j + 1):(k + 1)     # postmultiply column by Λ
             bij = block(i, j)
             rmulΛ!(copyto!(L[bij], A[bij]), cj)
@@ -1356,8 +1374,11 @@ end
 
 Returns the estimate of σ², the variance of the conditional distribution of Y given B.
 """
-function varest(m::LinearMixedModel)
-    return isnothing(m.optsum.sigma) ? pwrss(m) / ssqdenom(m) : m.optsum.sigma
+function varest(m::LinearMixedModel{T}) where {T}
+    if !m.has_residual
+        return one(T)
+    end
+    return isnothing(m.optsum.sigma) ? pwrss(m) / ssqdenom(m) : m.optsum.sigma^2
 end
 
 function StatsAPI.weights(m::LinearMixedModel)

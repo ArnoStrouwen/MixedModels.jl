@@ -166,7 +166,11 @@ function simulate!(
     end
 
     # initialize y to standard normal
-    randn!(rng, y)
+    if m.has_residual
+        randn!(rng, y)
+    else
+        fill!(y, zero(T))
+    end
 
     # add the unscaled random effects
     for trm in m.reterms
